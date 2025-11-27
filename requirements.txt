@@ -2,3 +2,4 @@ python-documentcloud==3.0.4
 requests
 pandas
 matplotlib
+python-dateutil

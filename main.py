@@ -1,19 +1,102 @@
 """
-This addon creates n-gram graphs 
+This addon creates n-gram graphs
 of word frequency in documents over time.
-It can accept a query or a list of documents. 
+It can accept a query or a list of documents.
+
+Uses SoftTimeOutAddOn for handling large datasets with proper
+timeout management and state persistence.
 """
 
-from documentcloud.addon import AddOn
+from documentcloud.addon import SoftTimeOutAddOn
 import pandas as pd
 import re
+import os
+import json
 from zipfile import ZipFile
+from dateutil import parser as date_parser
 
 
-class NGram(AddOn):
+class NGram(SoftTimeOutAddOn):
+    # Soft timeout limit in seconds (4 minutes to allow cleanup before 5 min hard limit)
+    soft_time_limit = 240
+
     # class vars for convenience in helper methods.
     string_1 = ""
     string_2 = ""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Initialize state for tracking processed documents
+        self.processed_doc_ids = set()
+        self.document_dates = []
+        self.string_1_counts = []
+        self.string_2_counts = []
+        self.doc_names = []
+        self.timed_out = False
+
+    def restore(self):
+        """Restore state from previous run if it was interrupted by timeout."""
+        cache_file = "cache/ngram_state.json"
+        if os.path.exists(cache_file):
+            with open(cache_file, "r") as f:
+                state = json.load(f)
+                self.processed_doc_ids = set(state.get("processed_doc_ids", []))
+                self.document_dates = state.get("document_dates", [])
+                self.string_1_counts = state.get("string_1_counts", [])
+                self.string_2_counts = state.get("string_2_counts", [])
+                self.doc_names = state.get("doc_names", [])
+
+    def cleanup(self):
+        """Save state when timeout occurs so processing can resume."""
+        os.makedirs("cache", exist_ok=True)
+        state = {
+            "processed_doc_ids": list(self.processed_doc_ids),
+            "document_dates": self.document_dates,
+            "string_1_counts": self.string_1_counts,
+            "string_2_counts": self.string_2_counts,
+            "doc_names": self.doc_names,
+        }
+        with open("cache/ngram_state.json", "w") as f:
+            json.dump(state, f)
+        self.timed_out = True
+
+    def get_document_date(self, document):
+        """
+        Extract date from document metadata, falling back to created_at.
+
+        Checks document.data for 'date' field first, then falls back to
+        document.created_at (upload date).
+        """
+        date_value = None
+
+        # Try to get date from document metadata (data field)
+        if hasattr(document, 'data') and document.data:
+            data_obj = document.data
+
+            # Handle different data object types
+            if hasattr(data_obj, 'get'):
+                # Dictionary-like access
+                date_value = data_obj.get('date')
+            elif hasattr(data_obj, '__dict__'):
+                # Object with attributes
+                date_value = getattr(data_obj, 'date', None)
+
+            # data values are often lists, get first element
+            if isinstance(date_value, list) and date_value:
+                date_value = date_value[0]
+
+        # If we got a date from metadata, try to parse it
+        if date_value:
+            try:
+                # Try to parse the date string
+                parsed_date = date_parser.parse(str(date_value))
+                return str(parsed_date)
+            except (ValueError, TypeError):
+                # If parsing fails, fall back to created_at
+                pass
+
+        # Fall back to upload date (created_at)
+        return str(document.created_at)
 
     def get_str_count(self, word, text):
         """returns count of word/text in doc text"""
@@ -73,21 +156,27 @@ class NGram(AddOn):
         self.string_1 = string_1.lower()
         self.string_2 = string_2.lower()
 
-        document_dates = []
-        string_1_counts = []
-        string_2_counts = []
-        doc_names = []
-
         def process_doc(document):
-            """helper method to retrieve all relevant data from a document."""
-            document_dates.append(str(document.created_at))
-            doc_text = document.full_text
-            doc_text = doc_text.lower()
-            string_1_counts.append(self.get_str_count(self.string_1, doc_text))
-            string_2_counts.append(self.get_str_count(self.string_2, doc_text))
-            doc_names.append(document.title)
+            """Helper method to retrieve all relevant data from a document."""
+            doc_id = str(document.id)
 
-        # process each document in a query or list of documents
+            # Skip if already processed (from previous run)
+            if doc_id in self.processed_doc_ids:
+                return
+
+            # Use date metadata if available, otherwise fall back to created_at
+            self.document_dates.append(self.get_document_date(document))
+
+            doc_text = document.full_text or ""
+            doc_text = doc_text.lower()
+            self.string_1_counts.append(self.get_str_count(self.string_1, doc_text))
+            self.string_2_counts.append(self.get_str_count(self.string_2, doc_text))
+            self.doc_names.append(document.title)
+
+            # Mark as processed
+            self.processed_doc_ids.add(doc_id)
+
+        # Process each document in a query or list of documents
         if self.documents:
             for document in self.client.documents.list(id__in=self.documents):
                 process_doc(document)
@@ -97,16 +186,26 @@ class NGram(AddOn):
             for document in documents:
                 process_doc(document)
 
-        # create the pandas dataframe and sort by date.
-        df = self.make_df(document_dates, string_1_counts, string_2_counts, doc_names)
+        # Check if we have any data to process
+        if not self.document_dates:
+            self.set_message("No documents found to process.")
+            return
 
-        # create 3 different graphs.
+        # Create the pandas dataframe and sort by date.
+        df = self.make_df(
+            self.document_dates,
+            self.string_1_counts,
+            self.string_2_counts,
+            self.doc_names
+        )
+
+        # Create 3 different graphs.
         self.make_graphs(df)
 
-        # save a csv.
+        # Save a csv.
         df.to_csv("n-gram-data.csv")
 
-        # create the zipfile.
+        # Create the zipfile.
         zip_obj = ZipFile("n-gram-graphs.zip", "w")
         # Add multiple files to the zip
         zip_obj.write("n-gram-graph-1.png")
@@ -114,16 +213,21 @@ class NGram(AddOn):
         zip_obj.write("n-gram-graph-3.png")
         zip_obj.write("n-gram-data.csv")
 
-        if zip_obj.testzip() != None:
+        if zip_obj.testzip() is not None:
             raise IOError("Something was wrong with the zipfile!")
 
         zip_obj.close()
 
-        with open("n-gram-graphs.zip", "r") as file_:
-            # upload our zipfile.
+        with open("n-gram-graphs.zip", "rb") as file_:
+            # Upload our zipfile.
             self.upload_file(file_)
 
-        self.set_message("N-gram Graphs end!")
+        # Clean up cache after successful completion
+        cache_file = "cache/ngram_state.json"
+        if os.path.exists(cache_file):
+            os.remove(cache_file)
+
+        self.set_message("N-gram Graphs complete!")
 
 
 if __name__ == "__main__":
