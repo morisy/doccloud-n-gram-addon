@@ -1,30 +1,47 @@
 # The title is the title of your Add-On
 title: N-Gram Graphs
 # The description will be shown above the form when activating the Add-On
-description: This add-on will create word frequency graphs over time. Uses document "date" metadata when available, otherwise falls back to upload date.
+description: >
+  Analyze word/phrase frequency over time with interactive charts.
+  Uses document "date" metadata when available, otherwise upload date.
+  Supports multiple search terms, phrase matching, and time aggregation.
 # Type should always be object
-instructions: 'This add-on compares word frequency between two terms across your documents over time. If your documents have a "date" metadata field, it will be used for the timeline. Otherwise, the document upload date is used. For large document sets, the add-on will automatically resume processing if it times out.'
+instructions: >
+  Enter comma-separated search terms to track their frequency across your documents.
+  Results include interactive HTML charts, static PNGs, and CSV data with document links.
+  For large document sets, processing will automatically resume if it times out.
 type: object
 # How does this add-on accept documents
-# If more than one type is specified, the user will be prompted to choose one
 documents:
-  # By the currently selected documents
   - selected
-  # By the current search query
   - query
 # Properties are the fields for your form
 properties:
-  # the key is the name of the variable that will be returned to your code
-  string1:
-    # the title is what will be shown as the form label
-    title: Word 1
-    # a string is text
+  search_terms:
+    title: Search Terms
+    description: Enter terms separated by commas (e.g., "climate, environment, pollution")
     type: string
-  string2:
-    # the title is what will be shown as the form label
-    title: Word 2
-    # a string is text
+  exact_phrase:
+    title: Exact Phrase Matching
+    description: Match exact phrases instead of word boundaries (useful for multi-word terms like "climate change")
+    type: boolean
+    default: false
+  aggregation:
+    title: Time Aggregation
+    description: How to group results over time
     type: string
+    enum:
+      - day
+      - week
+      - month
+      - year
+    default: month
+  include_page_links:
+    title: Include Page Links
+    description: Add links to specific pages where terms appear (slower for large documents)
+    type: boolean
+    default: false
+required:
+  - search_terms
 categories:
   - statistical
-
